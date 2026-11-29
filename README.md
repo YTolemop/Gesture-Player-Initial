@@ -359,7 +359,7 @@ macOS／Linux 將指令開頭換成 `./.venv/bin/python`；已啟用虛擬環境
 
 ### 外接 ESP32 能量罐（選用）
 
-接上燒錄 `firmware/esp32_energy_can` 的 ESP32 並加上 `--energy-port`，攻擊、防禦、控制技能與大招在送出前都要先向能量罐申請；能量不足時該技能改送 `NONE`，競技場拒絕施放時會自動退回能量。ESP32 沒有回應時預設擋下技能。協定、韌體設定與使用方式見 [`docs/esp32_energy.md`](docs/esp32_energy.md)。
+接上燒錄 `firmware/esp32_energy_can` 的 ESP32 並加上 `--energy-port`，攻擊、防禦、控制技能與大招在送出前都要先向能量罐申請。能量罐的氣量即時同步自競技場，與網頁氣條相同；氣量不足時該技能改送 `NONE`，維持手勢到氣量足夠就會放出。ESP32 沒有回應時預設擋下技能。需要支援 `controller:energy` 的競技場版本。協定、韌體設定與使用方式見 [`docs/esp32_energy.md`](docs/esp32_energy.md)。
 
 ```powershell
 .\.venv\Scripts\python.exe main.py run --server "https://ga-game.codpy.org" --pair-code "012345" --energy-port COM5

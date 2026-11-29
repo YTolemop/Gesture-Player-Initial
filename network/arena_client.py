@@ -23,9 +23,9 @@ class ArenaClient:
         self.last_sent_revision = -1
         self.last_result = None
         self.send_error = None
-        self.result_listener = None
+        self.energy_listener = None
         self.sio.on("controller:context", self._context, namespace=NAMESPACE)
-        self.sio.on("input:result", self._result, namespace=NAMESPACE)
+        self.sio.on("controller:energy", self._energy, namespace=NAMESPACE)
         self.sio.on("disconnect", self._disconnect, namespace=NAMESPACE)
 
     def _context(self, value):
@@ -41,9 +41,9 @@ class ArenaClient:
                 self.last_result = None
                 self.send_error = None
 
-    def _result(self, value):
-        # Cast outcome per one-shot label, e.g. COOLDOWN or INSUFFICIENT_QI.
-        listener = self.result_listener
+    def _energy(self, value):
+        # Own qi and per-label costs, pushed by the arena while playing.
+        listener = self.energy_listener
         if listener:
             listener(value)
 

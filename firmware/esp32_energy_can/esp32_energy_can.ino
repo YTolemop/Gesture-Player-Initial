@@ -1,90 +1,90 @@
 // ESP32 energy can: the PC asks before releasing a skill; this board decides.
-// Protocol (115200 baud, ASCII lines; see docs/esp32_energy.md):
-//   PING               -> PONG <energy> <capacity>
-//   REQ <id> <LABEL>   -> OK <id> <energy>  |  NO <id> <energy>
-//   REFUND <id>        -> REFUNDED <id> <energy>  |  NO <id> <energy>
-//   FILL               -> PONG <energy> <capacity>   (refill, for testing)
-// The BOOT button (GPIO0) also refills the can.
+// The arena owns qi. The PC mirrors the arena's controller:energy snapshots
+// (about 20Hz while playing) here, so this board never recharges on its own.
+// Protocol (115200 baud, ASCII lines, qi in hundredths; see docs/esp32_energy.md):
+//   PING                                   -> PONG <qi> <max>
+//   COST <LABEL> <cost>                    (no reply)
+//   SYNC <qi> <max> <imbalance> <infinite> (no reply)
+//   REQ <id> <LABEL>                       -> OK <id> <qi>  |  NO <id> <qi> <reason>
+// Reasons: STALE (no SYNC within STALE_MS), UNKNOWN (no COST yet),
+// IMBALANCE, QI.
 
 #include <Arduino.h>
 
-const int CAPACITY = 6;                  // energy units when full
-const unsigned long RECHARGE_MS = 2000;  // +1 unit per interval
-const int LED_PIN = 2;                   // on-board LED on most DevKit boards
-const int BUTTON_PIN = 0;                // BOOT button, active low
+const unsigned long STALE_MS = 500;  // treat older qi as "not castable"
+const int LED_PIN = 2;               // on-board LED on most DevKit boards
 
 struct Cost {
-    const char *label;
+    char label[16];
     int cost;
 };
 
-// Unknown labels are denied. Cost 0 labels are always granted.
-const Cost COSTS[] = {
-    {"NORMAL_ATTACK", 0},
-    {"JUMP", 0},
-    {"ATTACK_SKILL", 1},
-    {"DEFENSE_SKILL", 1},
-    {"CONTROL_SKILL", 2},
-    {"ULTIMATE", 3},
-};
+const int MAX_COSTS = 8;
+Cost costs[MAX_COSTS];
+int costCount = 0;
 
-struct Ticket {
-    long id;
-    int cost;
-    bool open;
-};
-
-const int TICKETS = 16;
-Ticket tickets[TICKETS];
-int nextTicket = 0;
-
-int energy = CAPACITY;
-unsigned long lastRecharge = 0;
+int qi = 0;       // hundredths of one arena qi
+int maxQi = 600;
+bool imbalance = false;
+bool infinite = false;
+bool synced = false;
+unsigned long lastSync = 0;
 unsigned long ledUntil = 0;
-bool buttonWasDown = false;
 char line[64];
 size_t lineLength = 0;
 
 int costOf(const char *label) {
-    for (const Cost &c : COSTS) {
-        if (strcmp(c.label, label) == 0) {
-            return c.cost;
+    for (int i = 0; i < costCount; i++) {
+        if (strcmp(costs[i].label, label) == 0) {
+            return costs[i].cost;
         }
     }
     return -1;
 }
 
-void reply(const char *kind, long id) {
-    Serial.printf("%s %ld %d\n", kind, id, energy);
-}
-
-void pong() {
-    Serial.printf("PONG %d %d\n", energy, CAPACITY);
-}
-
-void handleRequest(long id, const char *label) {
-    int cost = costOf(label);
-    if (cost < 0 || energy < cost) {
-        reply("NO", id);
-        return;
-    }
-    energy -= cost;
-    tickets[nextTicket] = {id, cost, true};
-    nextTicket = (nextTicket + 1) % TICKETS;
-    ledUntil = millis() + 150;
-    reply("OK", id);
-}
-
-void handleRefund(long id) {
-    for (Ticket &t : tickets) {
-        if (t.open && t.id == id) {
-            t.open = false;
-            energy = min(CAPACITY, energy + t.cost);
-            reply("REFUNDED", id);
+void setCost(const char *label, int cost) {
+    for (int i = 0; i < costCount; i++) {
+        if (strcmp(costs[i].label, label) == 0) {
+            costs[i].cost = cost;
             return;
         }
     }
-    reply("NO", id);
+    if (costCount < MAX_COSTS) {
+        strncpy(costs[costCount].label, label, sizeof(costs[costCount].label) - 1);
+        costs[costCount].label[sizeof(costs[costCount].label) - 1] = '\0';
+        costs[costCount].cost = cost;
+        costCount++;
+    }
+}
+
+void deny(long id, const char *reason) {
+    Serial.printf("NO %ld %d %s\n", id, qi, reason);
+}
+
+void handleRequest(long id, const char *label) {
+    if (!synced || millis() - lastSync > STALE_MS) {
+        deny(id, "STALE");
+        return;
+    }
+    int cost = costOf(label);
+    if (cost < 0) {
+        deny(id, "UNKNOWN");
+        return;
+    }
+    if (cost > 0 && !infinite) {
+        if (imbalance) {
+            deny(id, "IMBALANCE");
+            return;
+        }
+        if (qi < cost) {
+            deny(id, "QI");
+            return;
+        }
+        // Hold the spend until the next SYNC brings the arena's real value.
+        qi -= cost;
+    }
+    ledUntil = millis() + 150;
+    Serial.printf("OK %ld %d\n", id, qi);
 }
 
 void handleLine(char *text) {
@@ -93,20 +93,31 @@ void handleLine(char *text) {
         return;
     }
     if (strcmp(command, "PING") == 0) {
-        pong();
-    } else if (strcmp(command, "FILL") == 0) {
-        energy = CAPACITY;
-        pong();
+        Serial.printf("PONG %d %d\n", qi, maxQi);
+    } else if (strcmp(command, "SYNC") == 0) {
+        char *a = strtok(nullptr, " ");
+        char *b = strtok(nullptr, " ");
+        char *c = strtok(nullptr, " ");
+        char *d = strtok(nullptr, " ");
+        if (a != nullptr && b != nullptr && c != nullptr && d != nullptr) {
+            qi = atoi(a);
+            maxQi = atoi(b);
+            imbalance = atoi(c) != 0;
+            infinite = atoi(d) != 0;
+            synced = true;
+            lastSync = millis();
+        }
+    } else if (strcmp(command, "COST") == 0) {
+        char *label = strtok(nullptr, " ");
+        char *cost = strtok(nullptr, " ");
+        if (label != nullptr && cost != nullptr) {
+            setCost(label, atoi(cost));
+        }
     } else if (strcmp(command, "REQ") == 0) {
         char *id = strtok(nullptr, " ");
         char *label = strtok(nullptr, " ");
         if (id != nullptr && label != nullptr) {
             handleRequest(atol(id), label);
-        }
-    } else if (strcmp(command, "REFUND") == 0) {
-        char *id = strtok(nullptr, " ");
-        if (id != nullptr) {
-            handleRefund(atol(id));
         }
     }
 }
@@ -129,42 +140,17 @@ void readSerial() {
     }
 }
 
-void recharge(unsigned long now) {
-    if (energy >= CAPACITY) {
-        lastRecharge = now;
-        return;
-    }
-    while (now - lastRecharge >= RECHARGE_MS && energy < CAPACITY) {
-        energy++;
-        lastRecharge += RECHARGE_MS;
-    }
-}
-
-void readButton() {
-    bool down = digitalRead(BUTTON_PIN) == LOW;
-    if (down && !buttonWasDown) {
-        energy = CAPACITY;
-    }
-    buttonWasDown = down;
-}
-
 void setup() {
     Serial.begin(115200);
     pinMode(LED_PIN, OUTPUT);
-    pinMode(BUTTON_PIN, INPUT_PULLUP);
-    for (Ticket &t : tickets) {
-        t = {0, 0, false};
-    }
-    lastRecharge = millis();
-    Serial.printf("READY %d %d\n", energy, CAPACITY);
+    Serial.printf("READY %d %d\n", qi, maxQi);
 }
 
 void loop() {
     unsigned long now = millis();
     readSerial();
-    recharge(now);
-    readButton();
-    // Flash on grant; otherwise steady on while full.
-    digitalWrite(LED_PIN, (long)(ledUntil - now) > 0 || energy >= CAPACITY ? HIGH : LOW);
+    bool fresh = synced && now - lastSync <= STALE_MS;
+    // Flash on grant; otherwise steady on while the arena reports full qi.
+    digitalWrite(LED_PIN, (long)(ledUntil - now) > 0 || (fresh && qi >= maxQi) ? HIGH : LOW);
     delay(1);
 }

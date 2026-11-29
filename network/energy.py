@@ -1,9 +1,15 @@
 """External ESP32 "energy can": a skill must be granted by it before release.
 
-Serial line protocol (ASCII, newline terminated; see docs/esp32_energy.md):
-    PING               -> PONG <energy> <capacity>
-    REQ <id> <LABEL>   -> OK <id> <energy>  |  NO <id> <energy>
-    REFUND <id>        -> REFUNDED <id> <energy>  |  NO <id> <energy>
+The arena is the only qi authority. Its `controller:energy` snapshots (about
+20Hz while playing) are mirrored to the ESP32, which grants a skill only when
+the mirrored qi covers that skill's arena cost.
+
+Serial line protocol (ASCII, newline terminated; qi in hundredths; see
+docs/esp32_energy.md):
+    PING                                   -> PONG <qi> <max>
+    COST <LABEL> <cost>                    (no reply)
+    SYNC <qi> <max> <imbalance> <infinite> (no reply)
+    REQ <id> <LABEL>                       -> OK <id> <qi>  |  NO <id> <qi> <reason>
 Unrelated lines (boot log, late replies to timed-out requests) are ignored.
 """
 import threading
@@ -12,6 +18,16 @@ import time
 from network.commands import Commands
 
 DEFAULT_GATED = ("ATTACK_SKILL", "DEFENSE_SKILL", "CONTROL_SKILL", "ULTIMATE")
+REASONS = {
+    "QI": "not enough qi",
+    "IMBALANCE": "imbalanced",
+    "STALE": "no arena qi update; is the arena server up to date?",
+    "UNKNOWN": "no cost for this label",
+}
+
+
+def centi(value):
+    return round(float(value) * 100)
 
 
 class EnergyLink:
@@ -43,7 +59,7 @@ class EnergyLink:
                 parts = self._wait(lambda p: p[0] == "PONG" and len(p) >= 3, .25)
             except TimeoutError:
                 continue
-            self.energy, self.capacity = int(parts[1]), int(parts[2])
+            self.energy, self.capacity = int(parts[1]) / 100, int(parts[2]) / 100
             return
         raise RuntimeError("ESP32 energy can did not answer PING")
 
@@ -69,21 +85,21 @@ class EnergyLink:
                     continue
         raise TimeoutError("ESP32 energy can timed out")
 
-    def _reply(self, kinds, ticket):
-        parts = self._wait(lambda p: p[0] in kinds and int(p[1]) == ticket and len(p) >= 3)
-        self.energy = int(parts[2])
-        return parts[0]
+    def cost(self, label, cost):
+        self._write(f"COST {label} {centi(cost)}")
+
+    def sync(self, qi, capacity, imbalance, infinite):
+        self._write(f"SYNC {centi(qi)} {centi(capacity)} {int(bool(imbalance))} {int(bool(infinite))}")
+        self.energy, self.capacity = float(qi), float(capacity)
 
     def request(self, label):
-        """Return (granted, ticket). Raises TimeoutError if the ESP32 is silent."""
+        """Return (granted, reason). Raises TimeoutError if the ESP32 is silent."""
         ticket = self.next_id
         self.next_id += 1
         self._write(f"REQ {ticket} {label}")
-        return self._reply(("OK", "NO"), ticket) == "OK", ticket
-
-    def refund(self, ticket):
-        self._write(f"REFUND {ticket}")
-        return self._reply(("REFUNDED", "NO"), ticket) == "REFUNDED"
+        parts = self._wait(lambda p: p[0] in ("OK", "NO") and int(p[1]) == ticket and len(p) >= 3)
+        self.energy = int(parts[2]) / 100
+        return parts[0] == "OK", parts[3] if len(parts) > 3 else ""
 
     def close(self):
         try:
@@ -93,48 +109,46 @@ class EnergyLink:
 
 
 class EnergyGate:
-    """Mask skill labels the energy can did not grant.
+    """Mirror arena qi to the ESP32 and mask skill labels it does not grant.
 
-    The ESP32 is asked once per press. A press ends only after the label has
-    been absent for `release` seconds, mirroring the arena's 6-tick re-arm, so
-    recognition flicker neither re-asks nor wastes energy. Granted energy is
-    refunded when the arena rejects the cast or never attempts it.
+    A granted press is asked once and kept while held. A press ends only after
+    the label has been absent for `release` seconds, mirroring the arena's
+    6-tick re-arm, so recognition flicker does not re-ask. A denied press is
+    asked again every `retry` seconds while held; the arena has only seen NONE,
+    so a later grant still reaches it as a fresh press.
     """
 
-    def __init__(self, link, gated=DEFAULT_GATED, release=.12, result_timeout=1.5,
+    def __init__(self, link, gated=DEFAULT_GATED, release=.12, retry=.1,
                  fail_open=False, clock=time.monotonic, log=print):
         self.link = link
         self.gated = frozenset(gated)
         self.release = release
-        self.result_timeout = result_timeout
+        self.retry = retry
         self.fail_open = fail_open
         self.clock = clock
         self.log = log
         self.lock = threading.Lock()
+        self.latest = None       # newest controller:energy, set from the Socket.IO thread
+        self.costs = {}          # label -> cost last sent to the ESP32
         self.decisions = {}      # label -> granted for the current press
+        self.asked = {}          # label -> time of the last request
         self.absent_since = {}   # label -> time it disappeared
-        self.tickets = {}        # label -> [(ticket or None, deadline)] awaiting input:result
-        self.refunds = []        # tickets to refund, filled from the Socket.IO thread
         self.last_error = float("-inf")
 
     def reset(self):
-        """Arena context changed: forget presses; pending tickets still resolve."""
+        """Arena context changed: forget presses."""
         self.decisions.clear()
+        self.asked.clear()
         self.absent_since.clear()
 
-    def on_result(self, event):
-        """Socket.IO `input:result` handler; serial I/O is deferred to filter()."""
-        label = event.get("label") if isinstance(event, dict) else None
+    def on_energy(self, value):
+        """Socket.IO `controller:energy` handler; serial I/O is deferred to filter()."""
         with self.lock:
-            queue = self.tickets.get(label)
-            if not queue:
-                return
-            ticket, _ = queue.pop(0)
-            if ticket is not None and event.get("reason") != "OK":
-                self.refunds.append(ticket)
+            self.latest = value
 
     def filter(self, commands: Commands) -> Commands:
         now = self.clock()
+        self._sync(now)
         present = [v for v in (commands.left, commands.right, commands.both) if v in self.gated]
         for label in list(self.decisions):
             if label in present:
@@ -142,40 +156,46 @@ class EnergyGate:
             elif now - self.absent_since.setdefault(label, now) >= self.release:
                 del self.decisions[label]
                 del self.absent_since[label]
+                self.asked.pop(label, None)
         for label in present:
-            if label not in self.decisions:
-                self.decisions[label] = self._ask(label, now)
-        self._settle(now)
+            granted = self.decisions.get(label)
+            if granted is None or (not granted and now - self.asked[label] >= self.retry):
+                self.decisions[label] = self._ask(label, now, granted is None)
 
         def mask(value):
             return "NONE" if value in self.gated and not self.decisions.get(value) else value
         return Commands(mask(commands.left), mask(commands.right), mask(commands.both))
 
-    def _ask(self, label, now):
+    def _sync(self, now):
+        with self.lock:
+            value, self.latest = self.latest, None
+        if not isinstance(value, dict):
+            return
         try:
-            granted, ticket = self.link.request(label)
+            for label, cost in (value.get("costs") or {}).items():
+                if self.costs.get(label) != cost:
+                    self.link.cost(label, cost)
+                    self.costs[label] = cost
+            self.link.sync(value["qi"], value["max"], value.get("imbalance"), value.get("infinite"))
+        except (KeyError, TypeError, ValueError) as exc:
+            self._error(now, f"bad controller:energy {exc!r}")
         except Exception as exc:
-            if now - self.last_error >= 2:
-                self.log(f"Energy can error: {exc}; {'allowing' if self.fail_open else 'blocking'} skills")
-                self.last_error = now
-            granted, ticket = self.fail_open, None
-        else:
-            self.log(f"Energy {'granted' if granted else 'denied'}: {label} (energy={self.link.energy})")
+            self._error(now, exc)
+
+    def _ask(self, label, now, first):
+        self.asked[label] = now
+        try:
+            granted, reason = self.link.request(label)
+        except Exception as exc:
+            self._error(now, exc)
+            return self.fail_open
         if granted:
-            with self.lock:
-                self.tickets.setdefault(label, []).append((ticket, now + self.result_timeout))
+            self.log(f"Energy granted: {label} (qi={self.link.energy:g})")
+        elif first:
+            self.log(f"Energy denied: {label} (qi={self.link.energy:g}, {REASONS.get(reason, reason)})")
         return granted
 
-    def _settle(self, now):
-        with self.lock:
-            for queue in self.tickets.values():
-                while queue and queue[0][1] <= now:
-                    ticket, _ = queue.pop(0)
-                    if ticket is not None:
-                        self.refunds.append(ticket)
-            refunds, self.refunds = self.refunds, []
-        for ticket in refunds:
-            try:
-                self.link.refund(ticket)
-            except Exception as exc:
-                self.log(f"Energy refund {ticket} failed: {exc}")
+    def _error(self, now, exc):
+        if now - self.last_error >= 2:
+            self.log(f"Energy can error: {exc}; {'allowing' if self.fail_open else 'blocking'} skills")
+            self.last_error = now

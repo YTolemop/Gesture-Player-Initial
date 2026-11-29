@@ -85,12 +85,12 @@ def capture(args):
             link = EnergyLink(args.energy_port, args.energy_baud)
             stack.callback(link.close)
             gate = EnergyGate(link, args.energy_labels, fail_open=args.energy_fail_open)
-            print(f"Energy can ready: {link.energy}/{link.capacity} on {args.energy_port}", flush=True)
+            print(f"Energy can ready on {args.energy_port}; qi follows the arena", flush=True)
         if pipeline:
             client = ArenaClient()
             stack.callback(client.close)
             if gate:
-                client.result_listener = gate.on_result
+                client.energy_listener = gate.on_energy
             result = client.connect(args.server, args.room, args.pair_code, pipeline.algorithms)
             print(f"Paired: room={result['roomCode']}; ready/start in arena", flush=True)
         if args.preview:
@@ -152,7 +152,7 @@ def capture(args):
                 if args.preview and not show_preview(frame, sample):
                     break
                 if now - last_report >= 1:
-                    energy = f" energy={gate.link.energy}/{gate.link.capacity}" if gate else ""
+                    energy = f" qi={gate.link.energy:g}/{gate.link.capacity:g}" if gate else ""
                     print(f"fps={(count - last_report_count) / (now - last_report):.1f} frames={count} hands={len(sample.hands)}{energy}", flush=True)
                     last_report_count = count
                     last_report = now
