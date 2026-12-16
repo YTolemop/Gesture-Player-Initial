@@ -1,0 +1,737 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 能量罐</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&display=swap">
+<style>
+    :root {
+        --bg: #f3f5f7;
+        --surface: #ffffff;
+        --sunken: #e8ecf0;
+        --ink: #18212b;
+        --muted: #5a6876;
+        --line: #d3dae1;
+        --accent: #b86e00;
+        --accent-soft: #fbecd3;
+        --ok: #0f7a6c;
+        --ok-soft: #d8f0ec;
+        --no: #b8352b;
+        --no-soft: #f8dfdc;
+        --code-bg: #1d2630;
+        --code-ink: #dfe6ee;
+        --display: "Chakra Petch", "Noto Sans TC", system-ui, sans-serif;
+        --body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+        --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+            color-scheme: dark;
+            --bg: #11161c;
+            --surface: #19212a;
+            --sunken: #222c37;
+            --ink: #e4e9ef;
+            --muted: #98a6b4;
+            --line: #2f3b47;
+            --accent: #f0a63c;
+            --accent-soft: #3a2c16;
+            --ok: #4cc7b4;
+            --ok-soft: #173631;
+            --no: #f07d72;
+            --no-soft: #3d1f1c;
+            --code-bg: #0b0f14;
+            --code-ink: #dfe6ee;
+        }
+    }
+    :root[data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #11161c;
+        --surface: #19212a;
+        --sunken: #222c37;
+        --ink: #e4e9ef;
+        --muted: #98a6b4;
+        --line: #2f3b47;
+        --accent: #f0a63c;
+        --accent-soft: #3a2c16;
+        --ok: #4cc7b4;
+        --ok-soft: #173631;
+        --no: #f07d72;
+        --no-soft: #3d1f1c;
+        --code-bg: #0b0f14;
+        --code-ink: #dfe6ee;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+        background: var(--bg);
+        color: var(--ink);
+        font-family: var(--body);
+        font-size: 15.5px;
+        line-height: 1.7;
+        padding-inline: 16px;
+        padding-block: 0 64px;
+    }
+    .wrap { max-width: 880px; margin: 0 auto; display: grid; gap: 56px; }
+    h1, h2, h3 { font-family: var(--display); text-wrap: balance; line-height: 1.25; margin: 0; }
+    h2 { font-size: 1.55rem; font-weight: 600; }
+    h3 { font-size: 1.1rem; font-weight: 600; }
+    p { margin: 0; max-width: 68ch; }
+    a { color: var(--accent); }
+    code, kbd, .mono { font-family: var(--mono); font-size: .88em; }
+    :not(pre) > code { background: var(--sunken); padding: .1em .38em; border-radius: 4px; }
+    section { display: grid; gap: 18px; }
+    .eyebrow {
+        font-family: var(--mono);
+        font-size: .74rem;
+        letter-spacing: .12em;
+        text-transform: uppercase;
+        color: var(--accent);
+    }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    /* Header */
+    header {
+        padding-block: 56px 8px;
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 28px;
+        align-items: end;
+    }
+    header h1 { font-size: clamp(2rem, 5vw, 2.9rem); font-weight: 700; letter-spacing: .01em; }
+    header .lede { color: var(--muted); font-size: 1.05rem; margin-top: 12px; }
+    .status { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+    .pill {
+        font-family: var(--mono); font-size: .76rem;
+        padding: 3px 10px; border-radius: 999px;
+        border: 1px solid var(--line); color: var(--muted); background: var(--surface);
+    }
+    .pill.warn { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+    /* Battery: 6 qi, each cell fills by fraction */
+    .battery { display: flex; align-items: center; gap: 3px; }
+    .battery .body {
+        display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px;
+        padding: 5px; border: 2px solid var(--ink); border-radius: 7px;
+        width: 168px; height: 56px;
+    }
+    .battery .cap { width: 6px; height: 20px; background: var(--ink); border-radius: 0 3px 3px 0; }
+    .cell { border-radius: 3px; background: var(--sunken); position: relative; overflow: hidden; }
+    .cell i { position: absolute; inset: 0 auto 0 0; background: var(--accent); transition: width .25s; }
+    .battery.stale .cell i { background: var(--muted); }
+    .battery-label { font-family: var(--mono); font-size: .78rem; color: var(--muted); text-align: center; margin-top: 6px; }
+
+    /* Tables */
+    .table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+    table { border-collapse: collapse; width: 100%; font-size: .93rem; }
+    th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { font-family: var(--display); font-weight: 600; font-size: .86rem; color: var(--muted); background: var(--sunken); white-space: nowrap; }
+    tr:last-child td { border-bottom: 0; }
+    td code { white-space: nowrap; }
+    .tag {
+        display: inline-block; font-family: var(--mono); font-size: .72rem;
+        padding: 1px 7px; border-radius: 4px; white-space: nowrap;
+    }
+    .tag.new { background: var(--ok-soft); color: var(--ok); }
+    .tag.mod { background: var(--accent-soft); color: var(--accent); }
+    .num { font-variant-numeric: tabular-nums; font-family: var(--mono); }
+    .repo { font-family: var(--display); font-weight: 600; font-size: .86rem; color: var(--muted); background: var(--sunken); }
+
+    /* Flow */
+    .flow {
+        background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+        padding: 18px; overflow-x: auto;
+    }
+    .rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+    .rule { display: grid; gap: 6px; align-content: start; padding: 16px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+    .rule p { color: var(--muted); font-size: .92rem; }
+
+    /* Simulator */
+    .sim {
+        display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 0;
+        border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--surface);
+    }
+    .sim-controls { padding: 20px; display: grid; gap: 16px; align-content: start; }
+    .sim-group { display: grid; gap: 8px; }
+    .sim-group-title { font-family: var(--display); font-weight: 600; font-size: .86rem; color: var(--muted); }
+    .slider { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+    .slider input { width: 100%; accent-color: var(--accent); }
+    .slider output { font-family: var(--mono); font-size: .86rem; min-width: 5ch; text-align: right; }
+    .toggles { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: .9rem; }
+    .toggles label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+    .toggles input { accent-color: var(--accent); }
+    .sim-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    button {
+        font: inherit; font-size: .88rem; cursor: pointer;
+        border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+        border-radius: 6px; padding: 8px 10px; text-align: left;
+        display: flex; justify-content: space-between; gap: 8px; align-items: center;
+    }
+    button:hover { border-color: var(--accent); }
+    .sim-buttons button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; }
+    .sim-buttons .skill { grid-column: 1 / -1; font-size: .78rem; color: var(--muted); }
+    button .cost { font-family: var(--mono); font-size: .76rem; color: var(--accent); }
+    .sim-util { display: flex; gap: 8px; flex-wrap: wrap; }
+    .sim-util button { flex: 1 1 auto; justify-content: center; }
+    .sim-log {
+        background: var(--code-bg); color: var(--code-ink);
+        font-family: var(--mono); font-size: .82rem; line-height: 1.65;
+        padding: 16px 18px; height: 420px; overflow-y: auto; margin: 0;
+    }
+    .sim-log .tx { color: #9fb3c8; }
+    .sim-log .ok { color: #5fd4bf; }
+    .sim-log .no { color: #ff8f84; }
+    .sim-log .info { color: #f0b860; }
+
+    /* Steps */
+    ol.steps { list-style: none; counter-reset: step; padding: 0; margin: 0; display: grid; gap: 22px; }
+    ol.steps > li { counter-increment: step; display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 14px; }
+    ol.steps > li::before {
+        content: counter(step); font-family: var(--display); font-weight: 700;
+        width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
+        border: 2px solid var(--accent); color: var(--accent); font-size: .9rem;
+    }
+    .step-body { display: grid; gap: 10px; min-width: 0; }
+    .step-body p { color: var(--muted); }
+    .cmd { position: relative; }
+    .cmd pre {
+        margin: 0; background: var(--code-bg); color: var(--code-ink);
+        font-family: var(--mono); font-size: .84rem; line-height: 1.6;
+        padding: 14px 16px; padding-right: 72px; border-radius: 7px; overflow-x: auto;
+    }
+    .cmd button {
+        position: absolute; top: 8px; right: 8px; padding: 3px 10px; font-size: .74rem;
+        background: transparent; color: #9fb3c8; border-color: #3a4756;
+    }
+    .cmd button:hover { color: #ffffff; border-color: #9fb3c8; }
+
+    /* Checklist */
+    .checks { display: grid; gap: 10px; }
+    .check {
+        display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; align-items: start;
+        padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+    }
+    .check input { width: 18px; height: 18px; margin: 4px 0 0; accent-color: var(--ok); }
+    .check label { display: grid; gap: 4px; cursor: pointer; }
+    .check strong { font-weight: 600; }
+    .check span { color: var(--muted); font-size: .9rem; }
+    .check:has(input:checked) { border-color: var(--ok); background: var(--ok-soft); }
+    .progress { font-family: var(--mono); font-size: .82rem; color: var(--muted); }
+
+    .note {
+        border-left: 3px solid var(--accent); background: var(--accent-soft);
+        padding: 12px 16px; border-radius: 0 6px 6px 0; font-size: .93rem;
+    }
+    ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; max-width: 68ch; }
+    footer { color: var(--muted); font-size: .85rem; border-top: 1px solid var(--line); padding-top: 18px; }
+
+    @media (max-width: 680px) {
+        header { grid-template-columns: 1fr; }
+        .sim { grid-template-columns: 1fr; }
+        .sim-log { height: 260px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .cell i { transition: none; }
+    }
+</style>
+</head>
+<body>
+<div class="wrap">
+    <header>
+        <div>
+            <div class="eyebrow">Gesture-Player-Initial + Gesture-arena · 外接硬體</div>
+            <h1>ESP32 能量罐</h1>
+            <p class="lede">手勢辨識出技能後，要先向 ESP32 申請，獲准才送到競技場。ESP32 的氣量即時同步自競技場，和網頁氣條是同一個數字。</p>
+            <div class="status">
+                <span class="pill warn">尚未在實體硬體上測試</span>
+                <span class="pill warn">需要更新競技場伺服器</span>
+                <span class="pill">第 2 版：改為同步競技場氣量</span>
+            </div>
+        </div>
+        <div>
+            <div class="battery" aria-hidden="true">
+                <div class="body" id="hero-battery"></div>
+                <div class="cap"></div>
+            </div>
+            <div class="battery-label">上限 6 氣 · 隨競技場同步</div>
+        </div>
+    </header>
+
+    <section>
+        <div class="eyebrow">運作方式</div>
+        <h2>氣量以競技場為準，ESP32 負責放行</h2>
+        <p>競技場在戰鬥中約每秒 20 次推送新事件 <code>controller:energy</code>，內容是本人的氣量、是否失衡、是否無限氣，以及本局各技能槽實際耗多少氣。Python 轉成 <code>SYNC</code> 和 <code>COST</code> 送給 ESP32。辨識出技能時，Python 送 <code>REQ</code> 問 ESP32，ESP32 拿同步來的氣量判斷，拒絕的技能在該通道改送 <code>NONE</code>。沒加 <code>--energy-port</code> 時完全不使用能量罐。</p>
+        <div class="flow">
+<pre class="mermaid">
+sequenceDiagram
+    participant A as 競技場
+    participant G as Python EnergyGate
+    participant E as ESP32 能量罐
+    A->>G: controller:energy qi=2.5 costs（約 20Hz）
+    G->>E: COST CONTROL_SKILL 200（換技能時才送）
+    G->>E: SYNC 250 600 0 0
+    Note over G: 辨識出 CONTROL_SKILL
+    G->>E: REQ 7 CONTROL_SKILL
+    alt 氣量足夠
+        E-->>G: OK 7 50
+        G->>A: input:state CONTROL_SKILL
+    else 氣量不足
+        E-->>G: NO 7 150 QI
+        G->>A: input:state NONE
+        Note over G,E: 維持手勢期間每 0.1 秒重新詢問
+    end
+</pre>
+        </div>
+        <div class="rules">
+            <div class="rule">
+                <h3>規則全部跟競技場走</h3>
+                <p>ESP32 不自己回氣，也沒有固定耗氣表。扣氣、回氣條件、格擋耗氣、失衡、暫停和無限氣都在競技場算好，同步過來。</p>
+            </div>
+            <div class="rule">
+                <h3>每按一次只問一次</h3>
+                <p>獲准的手勢維持期間沿用結果。離開 0.12 秒才算放開，對應競技場離開 6 tick 才重新觸發，辨識閃爍不會重複詢問。</p>
+            </div>
+            <div class="rule">
+                <h3>氣不夠就等著</h3>
+                <p>被拒絕時維持手勢，Python 每 0.1 秒再問一次。競技場這段時間只收到 <code>NONE</code>，所以氣量一夠、獲准時仍算新的按下，技能會放出來。</p>
+            </div>
+            <div class="rule">
+                <h3>沒同步或沒回應就擋下</h3>
+                <p>超過 0.5 秒沒有同步（倒數、暫停、結算、舊版競技場）回 <code>STALE</code>。ESP32 0.15 秒沒回覆也擋下，加 <code>--energy-fail-open</code> 改為放行。</p>
+            </div>
+        </div>
+    </section>
+
+    <section>
+        <div class="eyebrow">對應測試回報</div>
+        <h2>這次修正了什麼</h2>
+        <div class="table-scroll">
+            <table>
+                <thead><tr><th>回報的問題</th><th>第 1 版的原因</th><th>第 2 版的做法</th></tr></thead>
+                <tbody>
+                    <tr><td>技能扣氣不同步</td><td>ESP32 依類別固定扣 1／1／2／3 點</td><td>競技場依本局實際選的技能送耗氣，例如延爆符 3 氣、大招一律 6 氣，ESP32 用 <code>COST</code> 記下</td></tr>
+                    <tr><td>回氣條件不同步</td><td>ESP32 每 2 秒自己回 1 點</td><td>ESP32 不再回氣，每筆 <code>SYNC</code> 直接覆蓋成競技場的值；格擋、硬直、失衡、暫停時自然也不會多回</td></tr>
+                    <tr><td>格擋命中漏扣 0.5 氣</td><td>ESP32 收不到格擋事件</td><td>格擋扣氣已經算在同步過來的氣量裡</td></tr>
+                    <tr><td>終端機和網頁數字不同</td><td>兩邊分開算</td><td>終端機顯示 <code>qi=</code> 同步值，和網頁氣條相同</td></tr>
+                    <tr><td>網頁氣量夠，技能卻被擋</td><td>ESP32 的能量比競技場少</td><td>只剩同步延遲（最多約 50ms）會造成誤判；維持手勢時會重新詢問</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section>
+        <div class="eyebrow">序列協定 · 115200 baud · ASCII 行 · 氣量以百分之一為單位</div>
+        <h2>PC 和 ESP32 之間的對話</h2>
+        <p>氣量和耗氣都用整數傳，<code>250</code> 代表 2.5 氣。<code>&lt;id&gt;</code> 是 Python 端遞增的整數，回覆用 id 對應請求；不認得的行（開機訊息、逾時請求的遲到回覆）都會被忽略。</p>
+        <div class="table-scroll">
+            <table>
+                <thead><tr><th>PC → ESP32</th><th>ESP32 → PC</th><th>用途</th></tr></thead>
+                <tbody>
+                    <tr><td><code>PING</code></td><td><code>PONG &lt;qi&gt; &lt;max&gt;</code></td><td>連線握手。開埠時 ESP32 可能重開機，Python 會重試 3 秒</td></tr>
+                    <tr><td><code>COST &lt;LABEL&gt; &lt;cost&gt;</code></td><td>（不回覆）</td><td>該指令本局耗氣，換技能時才重送</td></tr>
+                    <tr><td><code>SYNC &lt;qi&gt; &lt;max&gt; &lt;imbalance&gt; &lt;infinite&gt;</code></td><td>（不回覆）</td><td>競技場氣量快照，後兩欄是 <code>0</code> 或 <code>1</code></td></tr>
+                    <tr><td><code>REQ &lt;id&gt; &lt;LABEL&gt;</code></td><td><code>OK &lt;id&gt; &lt;qi&gt;</code><br><code>NO &lt;id&gt; &lt;qi&gt; &lt;reason&gt;</code></td><td>申請施放。<code>OK</code> 時先暫扣，下一筆 <code>SYNC</code> 換回競技場實際值</td></tr>
+                    <tr><td>（開機時）</td><td><code>READY &lt;qi&gt; &lt;max&gt;</code></td><td>開機訊息，Python 不依賴這行</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="table-scroll">
+            <table>
+                <thead><tr><th><code>NO</code> 的原因</th><th>意思</th></tr></thead>
+                <tbody>
+                    <tr><td><code>STALE</code></td><td>0.5 秒內沒有 <code>SYNC</code>：不在戰鬥中，或競技場還沒更新</td></tr>
+                    <tr><td><code>UNKNOWN</code></td><td>還沒收到這個指令的 <code>COST</code></td></tr>
+                    <tr><td><code>IMBALANCE</code></td><td>失衡中，耗氣技能不能放</td></tr>
+                    <tr><td><code>QI</code></td><td>氣量不足</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section>
+        <div class="eyebrow">模擬器 · 依韌體邏輯在瀏覽器裡執行</div>
+        <h2>先看看 ESP32 應該怎麼回</h2>
+        <p>拉動滑桿就像競技場送來新的氣量，會產生一筆 <code>SYNC</code>。技能按鈕用一組範例配置：延爆符、護盾術、束縛印、星隕光束。核准後模擬競技場真的扣氣，下一筆 <code>SYNC</code> 帶回扣完的值。</p>
+        <div class="sim">
+            <div class="sim-controls">
+                <div>
+                    <div class="battery" id="sim-battery-wrap">
+                        <div class="body" id="sim-battery"></div>
+                        <div class="cap"></div>
+                    </div>
+                    <div class="battery-label" id="sim-label" style="text-align:left">ESP32 qi 3 / 6</div>
+                </div>
+                <div class="sim-group">
+                    <div class="sim-group-title">競技場狀態</div>
+                    <div class="slider">
+                        <input type="range" id="sim-qi" min="0" max="6" step="0.5" value="3" aria-label="競技場氣量">
+                        <output id="sim-qi-out" for="sim-qi">3 氣</output>
+                    </div>
+                    <div class="toggles">
+                        <label><input type="checkbox" id="sim-imbalance">失衡</label>
+                        <label><input type="checkbox" id="sim-infinite">無限氣</label>
+                        <label><input type="checkbox" id="sim-stale">停止同步</label>
+                        <label><input type="checkbox" id="sim-regen">回氣 +0.5/秒</label>
+                    </div>
+                </div>
+                <div class="sim-group">
+                    <div class="sim-group-title">辨識出技能</div>
+                    <div class="sim-buttons" id="sim-buttons"></div>
+                </div>
+                <div class="sim-util">
+                    <button type="button" id="sim-clear">清除紀錄</button>
+                </div>
+            </div>
+            <pre class="sim-log" id="sim-log" aria-live="polite"></pre>
+        </div>
+    </section>
+
+    <section>
+        <div class="eyebrow">變更清單 · 兩個 repo</div>
+        <h2>改了哪些檔案</h2>
+        <div class="table-scroll">
+            <table>
+                <thead><tr><th>檔案</th><th></th><th>內容</th></tr></thead>
+                <tbody>
+                    <tr><td colspan="3" class="repo">Gesture-arena · 分支 feat/controller-energy</td></tr>
+                    <tr><td><code>packages/game-core/core.ts</code></td><td><span class="tag mod">修改</span></td><td>新增 <code>energy(i)</code>：本席氣量、上限、失衡、無限氣與本局各指令耗氣</td></tr>
+                    <tr><td><code>apps/server/rooms.ts</code></td><td><span class="tag mod">修改</span></td><td><code>publish()</code> 在 PLAYING／OVERTIME 期間，順便把 <code>controller:energy</code> 送給本人已配對的辨識器</td></tr>
+                    <tr><td><code>tests/controller-energy.test.ts</code></td><td><span class="tag new">新增</span></td><td>耗氣依配置、失衡與無限氣旗標，以及只在戰鬥中推送</td></tr>
+                    <tr><td><code>docs/protocol.md</code></td><td><span class="tag mod">修改</span></td><td>新增「辨識器氣量同步」一節</td></tr>
+                    <tr><td colspan="3" class="repo">Gesture-Player-Initial · 分支 feat/esp32-energy-can</td></tr>
+                    <tr><td><code>network/energy.py</code></td><td><span class="tag mod">改寫</span></td><td>轉送 <code>SYNC</code>／<code>COST</code>；被拒絕時維持手勢會重新詢問；移除退款機制</td></tr>
+                    <tr><td><code>network/arena_client.py</code></td><td><span class="tag mod">修改</span></td><td>監聽 <code>controller:energy</code>，取代原本的 <code>input:result</code> 監聽</td></tr>
+                    <tr><td><code>main.py</code></td><td><span class="tag mod">修改</span></td><td>狀態列改顯示同步來的 <code>qi=</code></td></tr>
+                    <tr><td><code>firmware/esp32_energy_can/esp32_energy_can.ino</code></td><td><span class="tag mod">改寫</span></td><td>只依同步氣量判斷；移除自行回氣、固定耗氣表、退款與 BOOT 補滿</td></tr>
+                    <tr><td><code>tests/test_energy.py</code></td><td><span class="tag mod">改寫</span></td><td>12 個測試，模擬 ESP32 依新協定回覆</td></tr>
+                    <tr><td><code>docs/esp32_energy.md</code>、<code>README.md</code></td><td><span class="tag mod">修改</span></td><td>新協定、判斷流程與需要更新競技場的說明</td></tr>
+                    <tr><td><code>docs/esp32_energy_summary.html</code></td><td><span class="tag mod">修改</span></td><td>這一頁</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section>
+        <div class="eyebrow">耗氣與韌體設定</div>
+        <h2>耗氣來自競技場</h2>
+        <p>韌體裡沒有耗氣表，每局依玩家實際選的技能由競技場送來。目前技能的耗氣範圍如下，數字以 <code>packages/game-core/skills.ts</code> 為準。</p>
+        <div class="table-scroll">
+            <table>
+                <thead><tr><th>指令</th><th>技能槽</th><th>耗氣</th></tr></thead>
+                <tbody>
+                    <tr><td><code>ATTACK_SKILL</code></td><td>火球術 1 · 穿雲槍、地走焰、散射星 2 · 延爆符 3</td><td class="num">1–3</td></tr>
+                    <tr><td><code>DEFENSE_SKILL</code></td><td>護盾術、鏡返術、淨化術 1 · 風障、相位步 2</td><td class="num">1–2</td></tr>
+                    <tr><td><code>CONTROL_SKILL</code></td><td>寒冰彈、斥力波、緩速領域 1 · 束縛印、牽引球 2</td><td class="num">1–2</td></tr>
+                    <tr><td><code>ULTIMATE</code></td><td>全部大招，開局 20 秒後解鎖</td><td class="num">6</td></tr>
+                    <tr><td><code>NORMAL_ATTACK</code>、<code>JUMP</code></td><td>預設不經過能量罐，可用 <code>--energy-labels</code> 加入</td><td class="num">0</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="table-scroll">
+            <table>
+                <thead><tr><th>韌體設定</th><th>預設</th><th>說明</th></tr></thead>
+                <tbody>
+                    <tr><td><code>STALE_MS</code></td><td class="num">500</td><td>超過這段時間沒有 <code>SYNC</code> 就拒絕</td></tr>
+                    <tr><td><code>LED_PIN</code></td><td class="num">2</td><td>DevKit 板上 LED。ESP32-S3 常見 48 或 38，C3 依板子；S3、C3 需開啟 USB CDC On Boot</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section>
+        <div class="eyebrow">測試步驟</div>
+        <h2>從燒錄到實戰</h2>
+        <div class="note">公開站 <code>ga-game.codpy.org</code> 部署新版競技場之前，請在本機架設 Gesture-arena 的 <code>feat/controller-energy</code> 分支來測試。舊版競技場不會推送氣量，所有技能都會被 <code>STALE</code> 擋下。</div>
+        <ol class="steps">
+            <li>
+                <div class="step-body">
+                    <h3>取得兩個分支</h3>
+                    <div class="cmd"><pre>git clone -b feat/controller-energy https://github.com/YTolemop/Gesture-arena
+git clone -b feat/esp32-energy-can https://github.com/YTolemop/Gesture-Player-Initial</pre><button type="button">複製</button></div>
+                    <p>已經 clone 過的人，在各自資料夾執行 <code>git fetch origin</code> 再 <code>git switch</code> 到對應分支。</p>
+                </div>
+            </li>
+            <li>
+                <div class="step-body">
+                    <h3>架設本機競技場並跑它的測試</h3>
+                    <p>需要 Node.js 22.19 以上的 22.x，或依 Gesture-arena README 用 <code>setup_windows.bat</code> 安裝。啟動後開 <code>http://localhost:3000</code>。</p>
+                    <div class="cmd"><pre>cd Gesture-arena
+npm ci --include=dev
+npm test
+npm run build
+npm start</pre><button type="button">複製</button></div>
+                </div>
+            </li>
+            <li>
+                <div class="step-body">
+                    <h3>安裝 Python 套件並跑單元測試</h3>
+                    <p>需要 Python 3.13，使用專案的虛擬環境。測試不需要硬體。</p>
+                    <div class="cmd"><pre>cd Gesture-Player-Initial
+.\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
+.\.venv\Scripts\python.exe -m pytest tests/test_energy.py tests/test_transport.py</pre><button type="button">複製</button></div>
+                </div>
+            </li>
+            <li>
+                <div class="step-body">
+                    <h3>燒錄韌體</h3>
+                    <p>用 Arduino IDE 開啟 <code>firmware/esp32_energy_can/esp32_energy_can.ino</code>，選對應的 ESP32 開發板，依上表調整 <code>LED_PIN</code> 後上傳。</p>
+                </div>
+            </li>
+            <li>
+                <div class="step-body">
+                    <h3>用序列埠監控視窗手動對話</h3>
+                    <p>手打一行通常超過 0.5 秒，會被當成同步過期。手動測試前先把 <code>STALE_MS</code> 暫時改成 <code>60000</code> 再燒錄，測完改回 <code>500</code>。鮑率設 115200，換行選 LF 或 Both NL &amp; CR。沒有箭頭的行不會有回覆。</p>
+                    <div class="cmd"><pre>PING                    → PONG 0 600
+REQ 1 DEFENSE_SKILL     → NO 1 0 STALE
+SYNC 250 600 0 0
+REQ 2 DEFENSE_SKILL     → NO 2 250 UNKNOWN
+COST DEFENSE_SKILL 100
+COST ULTIMATE 600
+REQ 3 DEFENSE_SKILL     → OK 3 150
+REQ 4 ULTIMATE          → NO 4 150 QI
+SYNC 600 600 1 0
+REQ 5 DEFENSE_SKILL     → NO 5 600 IMBALANCE
+SYNC 0 600 0 1
+REQ 6 ULTIMATE          → OK 6 0</pre><button type="button">複製</button></div>
+                </div>
+            </li>
+            <li>
+                <div class="step-body">
+                    <h3>接上本機競技場遊玩</h3>
+                    <p>在 <code>http://localhost:3000</code> 產生配對碼後執行。<code>COM5</code> 換成裝置管理員裡 ESP32 的序列埠；Linux 通常是 <code>/dev/ttyUSB0</code> 或 <code>/dev/ttyACM0</code>，WSL 要先用 <code>usbipd</code> 轉接 USB。終端機每秒顯示的 <code>qi=</code> 應該和網頁氣條一樣。</p>
+                    <div class="cmd"><pre>.\.venv\Scripts\python.exe main.py run --server "http://localhost:3000" --pair-code "012345" --energy-port COM5</pre><button type="button">複製</button></div>
+                </div>
+            </li>
+        </ol>
+    </section>
+
+    <section>
+        <div class="eyebrow">驗收清單 · 勾選紀錄只存在你的瀏覽器</div>
+        <h2>測試時逐項確認</h2>
+        <div class="progress" id="check-progress"></div>
+        <div class="checks" id="checks">
+            <div class="check"><input type="checkbox" id="v2-unit"><label for="v2-unit"><strong>兩邊單元測試都通過</strong><span>Gesture-arena 的 npm test，以及 Python 的 test_energy.py 12 個測試和 test_transport.py。</span></label></div>
+            <div class="check"><input type="checkbox" id="v2-serial"><label for="v2-serial"><strong>序列埠手動對話結果正確</strong><span>第 5 步每一行的回覆都符合預期；測完記得把 STALE_MS 改回 500。</span></label></div>
+            <div class="check"><input type="checkbox" id="v2-match"><label for="v2-match"><strong>終端機 qi 和網頁氣條一致</strong><span>格擋、出招、硬直、失衡時兩邊一起停止回氣；格擋命中時兩邊一起少 0.5 氣。</span></label></div>
+            <div class="check"><input type="checkbox" id="v2-cost"><label for="v2-cost"><strong>耗氣依實際選的技能</strong><span>例如選延爆符，氣量 2.5 時被擋、3 時放得出來；大招需要滿 6 氣。</span></label></div>
+            <div class="check"><input type="checkbox" id="v2-wait"><label for="v2-wait"><strong>氣不夠時維持手勢，回滿後自動放出</strong><span>終端機先顯示 Energy denied，氣量足夠後顯示 Energy granted，技能只放一次。</span></label></div>
+            <div class="check"><input type="checkbox" id="v2-enough"><label for="v2-enough"><strong>網頁氣量夠時技能不會被 ESP32 擋下</strong><span>這是第 1 版回報的主要問題，請特別確認。</span></label></div>
+            <div class="check"><input type="checkbox" id="v2-phase"><label for="v2-phase"><strong>倒數、暫停、結算時不放行</strong><span>終端機的拒絕原因是 no arena qi update。</span></label></div>
+            <div class="check"><input type="checkbox" id="v2-infinite"><label for="v2-infinite"><strong>練習場無限氣時一律放行</strong><span>假人練習開啟「無限氣」後，技能不受 ESP32 限制。</span></label></div>
+            <div class="check"><input type="checkbox" id="v2-unplug"><label for="v2-unplug"><strong>拔掉 ESP32 時技能被擋下</strong><span>終端機出現 Energy can error；加 --energy-fail-open 則照常放行。</span></label></div>
+            <div class="check"><input type="checkbox" id="v2-none"><label for="v2-none"><strong>不加 --energy-port 時行為不變</strong><span>不接能量罐的玩法和改動前完全一樣。</span></label></div>
+        </div>
+    </section>
+
+    <section>
+        <div class="eyebrow">已知限制</div>
+        <h2>測試前要知道的事</h2>
+        <ul class="plain">
+            <li>韌體、Python 和競技場的改動都是照協定寫的，還沒在實體 ESP32 上跑過，兩邊的單元測試也還沒執行。</li>
+            <li>同步約每 50ms 一次，加上序列埠傳輸。氣量剛好補足的那一瞬間可能被擋，維持手勢 0.1 秒內會重新詢問。</li>
+            <li><code>SYNC</code> 是在辨識每一幀時送出，辨識 fps 很低時同步也會跟著變慢。</li>
+            <li>核准後到下一筆 <code>SYNC</code> 之前，ESP32 顯示的是暫扣後的值；若競技場因冷卻等原因沒有施放，下一筆同步就會恢復。</li>
+            <li>公開站要部署新版競技場才能使用；舊版下所有技能都會被擋，<code>--energy-fail-open</code> 也不會放行，因為那個選項只處理 ESP32 沒回應的情況。</li>
+            <li><code>--energy-port</code> 也接受 <code>socket://IP:port</code>，但目前韌體只實作 USB 序列埠。</li>
+        </ul>
+    </section>
+
+    <footer>相關專案：<a href="https://github.com/YTolemop/Gesture-Player-Initial/tree/feat/esp32-energy-can">Gesture-Player-Initial · feat/esp32-energy-can</a> · <a href="https://github.com/YTolemop/Gesture-arena">Gesture-arena · feat/controller-energy</a> · 詳細協定見 <code>docs/esp32_energy.md</code> 與競技場 <code>docs/protocol.md</code></footer>
+</div>
+
+<script>
+    (function () {
+        const MAX = 6;
+        const STALE_MS = 500;
+        const LOADOUT = [
+            ["ATTACK_SKILL", "延爆符", 3],
+            ["DEFENSE_SKILL", "護盾術", 1],
+            ["CONTROL_SKILL", "束縛印", 2],
+            ["ULTIMATE", "星隕光束", 6],
+        ];
+
+        function drawBattery(el, qi) {
+            if (!el.children.length) {
+                for (let i = 0; i < MAX; i++) {
+                    const cell = document.createElement("div");
+                    cell.className = "cell";
+                    cell.appendChild(document.createElement("i"));
+                    el.appendChild(cell);
+                }
+            }
+            [...el.children].forEach((cell, i) => {
+                cell.firstChild.style.width = `${Math.max(0, Math.min(1, qi - i)) * 100}%`;
+            });
+        }
+        drawBattery(document.getElementById("hero-battery"), 4.5);
+
+        // ESP32 side, in hundredths, exactly as the firmware keeps it.
+        const can = { qi: 0, max: 600, imbalance: false, infinite: false, synced: false, lastSync: 0, costs: {} };
+        let nextId = 1;
+
+        const log = document.getElementById("sim-log");
+        const battery = document.getElementById("sim-battery");
+        const batteryWrap = document.getElementById("sim-battery-wrap");
+        const label = document.getElementById("sim-label");
+        const qiInput = document.getElementById("sim-qi");
+        const qiOut = document.getElementById("sim-qi-out");
+        const imbalance = document.getElementById("sim-imbalance");
+        const infinite = document.getElementById("sim-infinite");
+        const stale = document.getElementById("sim-stale");
+        const regen = document.getElementById("sim-regen");
+
+        function write(text, kind) {
+            const line = document.createElement("div");
+            line.className = kind;
+            line.textContent = text;
+            log.appendChild(line);
+            log.scrollTop = log.scrollHeight;
+        }
+        function fresh() {
+            return can.synced && Date.now() - can.lastSync <= STALE_MS;
+        }
+        function render() {
+            drawBattery(battery, can.qi / 100);
+            batteryWrap.classList.toggle("stale", !fresh());
+            label.textContent = `ESP32 qi ${can.qi / 100} / ${can.max / 100}${fresh() ? "" : "（未同步）"}`;
+            qiOut.textContent = `${Number(qiInput.value)} 氣`;
+        }
+        function sync(quiet) {
+            if (stale.checked) {
+                return;
+            }
+            const qi = Math.round(Number(qiInput.value) * 100);
+            const line = `SYNC ${qi} 600 ${imbalance.checked ? 1 : 0} ${infinite.checked ? 1 : 0}`;
+            Object.assign(can, { qi, max: 600, imbalance: imbalance.checked, infinite: infinite.checked, synced: true, lastSync: Date.now() });
+            if (!quiet) {
+                write(`> ${line}`, "tx");
+            }
+            render();
+        }
+        function request(name, cost) {
+            const id = nextId++;
+            write(`> REQ ${id} ${name}`, "tx");
+            const known = name in can.costs;
+            const c = can.costs[name];
+            const reason = !fresh() ? "STALE" : !known ? "UNKNOWN"
+                : c === 0 || can.infinite ? "" : can.imbalance ? "IMBALANCE" : can.qi < c ? "QI" : "";
+            if (reason) {
+                write(`< NO ${id} ${can.qi} ${reason}`, "no");
+                render();
+                return;
+            }
+            if (c > 0 && !can.infinite) {
+                can.qi -= c;
+            }
+            write(`< OK ${id} ${can.qi}`, "ok");
+            render();
+            // The arena casts and spends too; its next snapshot carries the real value.
+            if (!infinite.checked) {
+                qiInput.value = Math.max(0, Number(qiInput.value) - cost);
+            }
+            write(`（競技場施放成功，扣 ${cost} 氣）`, "info");
+            sync(false);
+        }
+
+        const buttons = document.getElementById("sim-buttons");
+        LOADOUT.forEach(([name, skill, cost]) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.innerHTML = `<span class="mono">${name}</span><span class="cost">${cost} 氣</span><span class="skill">${skill}</span>`;
+            b.addEventListener("click", () => request(name, cost));
+            buttons.appendChild(b);
+        });
+        qiInput.addEventListener("input", () => { qiOut.textContent = `${Number(qiInput.value)} 氣`; });
+        qiInput.addEventListener("change", () => sync(false));
+        imbalance.addEventListener("change", () => sync(false));
+        infinite.addEventListener("change", () => sync(false));
+        stale.addEventListener("change", () => {
+            write(stale.checked ? "（競技場停止推送：倒數、暫停或結算）" : "（競技場恢復推送）", "info");
+            if (!stale.checked) {
+                sync(false);
+            }
+        });
+        document.getElementById("sim-clear").addEventListener("click", () => { log.textContent = ""; });
+
+        // The arena pushes about 20 snapshots a second; log only visible changes.
+        let lastRegen = Date.now();
+        setInterval(() => {
+            const now = Date.now();
+            if (regen.checked && !stale.checked && !imbalance.checked && now - lastRegen >= 1000) {
+                lastRegen = now;
+                const next = Math.min(MAX, Number(qiInput.value) + 0.5);
+                if (next !== Number(qiInput.value)) {
+                    qiInput.value = next;
+                    sync(false);
+                }
+            }
+            if (!regen.checked) {
+                lastRegen = now;
+            }
+            sync(true);
+            render();
+        }, 50);
+
+        write("READY 0 600", "info");
+        write("> PING", "tx");
+        write("< PONG 0 600", "ok");
+        LOADOUT.forEach(([name, , cost]) => {
+            can.costs[name] = cost * 100;
+            write(`> COST ${name} ${cost * 100}`, "tx");
+        });
+        sync(false);
+        request("CONTROL_SKILL", 2);
+        request("ATTACK_SKILL", 3);
+
+        // Copy buttons.
+        document.querySelectorAll(".cmd button").forEach((b) => {
+            b.addEventListener("click", () => {
+                const pre = b.parentElement.querySelector("pre");
+                const reset = () => setTimeout(() => { b.textContent = "複製"; }, 1500);
+                const fallback = () => {
+                    const range = document.createRange();
+                    range.selectNodeContents(pre);
+                    const sel = window.getSelection();
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                    b.textContent = "已選取";
+                    reset();
+                };
+                try {
+                    navigator.clipboard.writeText(pre.textContent).then(() => { b.textContent = "已複製"; reset(); }, fallback);
+                } catch (e) {
+                    fallback();
+                }
+            });
+        });
+
+        // Checklist, remembered per viewer.
+        const KEY = "esp32-energy-checks-v2";
+        const boxes = [...document.querySelectorAll("#checks input")];
+        const progress = document.getElementById("check-progress");
+        let saved = {};
+        try { saved = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { saved = {}; }
+        function update() {
+            const done = boxes.filter((b) => b.checked).length;
+            progress.textContent = `已完成 ${done} / ${boxes.length}`;
+        }
+        boxes.forEach((b) => {
+            b.checked = !!saved[b.id];
+            b.addEventListener("change", () => {
+                saved[b.id] = b.checked;
+                try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) {}
+                update();
+            });
+        });
+        update();
+    })();
+</script>
+<script type="module">
+    import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+    const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+    mermaid.initialize({ startOnLoad: true, theme: dark ? "dark" : "neutral" });
+</script>
+</body>
+</html>

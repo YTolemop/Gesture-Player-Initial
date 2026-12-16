@@ -23,7 +23,9 @@ class ArenaClient:
         self.last_sent_revision = -1
         self.last_result = None
         self.send_error = None
+        self.energy_listener = None
         self.sio.on("controller:context", self._context, namespace=NAMESPACE)
+        self.sio.on("controller:energy", self._energy, namespace=NAMESPACE)
         self.sio.on("disconnect", self._disconnect, namespace=NAMESPACE)
 
     def _context(self, value):
@@ -38,6 +40,12 @@ class ArenaClient:
                 self.neutral_until = time.monotonic() + .25
                 self.last_result = None
                 self.send_error = None
+
+    def _energy(self, value):
+        # Own qi and per-label costs, pushed by the arena while playing.
+        listener = self.energy_listener
+        if listener:
+            listener(value)
 
     def _disconnect(self, reason=None):
         with self.lock:
